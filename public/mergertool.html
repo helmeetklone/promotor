@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<!-- mergertool.html — v14
+<!-- mergertool.html — v15
+     v15: fix "Page Unresponsive" saat klik "Gabungkan & deteksi" di data besar: proses gabung kini bertahap (jeda tiap ±40 ms, progres % di tombol),
+          satu putaran per baris (tidak lagi 3-4 salinan objek per baris) dan baris mentah dilepas segera. Hasil gabungan sama persis.
      v14: fix halaman "Page Unresponsive" (macet) saat Download Excel: Excel dulu dibuat sekali jalan di satu proses panjang. Kini ditulis BERTAHAP
           (1.000 baris per putaran, langsung dikompres) sehingga halaman tetap hidup + ada progres %. Batas baris naik ke batas Excel (1.048.575).
           Isi sel sama (angka tetap angka, tanggal tetap tanggal). Tanpa koneksi ke CDN fflate, otomatis pakai cara lama (maks 50.000 baris).
@@ -183,7 +185,7 @@
     <div class="logo">&#128225;</div>
     <div>
       <h1>PROMOTOR ANOMALY MERGE</h1>
-      <p class="subtitle">DOP &middot; File_HR &middot; Absensi &middot; Timestamp &middot; OM/Outlet Master &middot; GAR &middot; NCA &rarr; 1 tabel deteksi &middot; v14</p>
+      <p class="subtitle">DOP &middot; File_HR &middot; Absensi &middot; Timestamp &middot; OM/Outlet Master &middot; GAR &middot; NCA &rarr; 1 tabel deteksi &middot; v15</p>
     </div>
   </div>
   <button class="ghost" id="resetBtn" style="display:none;" type="button">&#8634; Mulai ulang</button>
@@ -808,9 +810,9 @@ function toNum(v) {
   return Number.isNaN(n) ? null : n;
 }
 
-function processSource(rows, idCol, suffix) {
+function processSource(rows, idCol, suffix, forceKeys) {
   if (rows.length === 0) return { data: [], resolvedIdKey: null };
-  const sampleKeys = Object.keys(rows[0]);
+  const sampleKeys = forceKeys || Object.keys(rows[0]);
   const resolvedIdKey = resolveIdKey(sampleKeys, idCol);
   const neededRaw = neededRawColumnsFor(suffix);
   // HR/DOP also carry "Sales Code" unsuffixed — it's the join bridge to OM
@@ -842,6 +844,28 @@ function processSource(rows, idCol, suffix) {
     });
     return out;
   });
+  return { data, resolvedIdKey };
+}
+
+// Versi bertahap: data besar (jutaan baris) diproses per potongan dengan jeda, supaya Chrome tidak menganggap halaman "tidak merespons".
+const sleep0 = () => new Promise((res) => setTimeout(res, 0));
+function makeYielder(ms) {
+  let last = performance.now();
+  return async () => { if (performance.now() - last > (ms || 40)) { await sleep0(); last = performance.now(); } };
+}
+async function processSourceAsync(rows, idCol, suffix, onProgress) {
+  const STEP = 20000;
+  if (rows.length <= STEP) return processSource(rows, idCol, suffix);
+  const keys = Object.keys(rows[0]);
+  const data = [];
+  let resolvedIdKey = null;
+  for (let i = 0; i < rows.length; i += STEP) {
+    const r = processSource(rows.slice(i, i + STEP), idCol, suffix, keys);
+    resolvedIdKey = r.resolvedIdKey;
+    for (let k = 0; k < r.data.length; k++) data.push(r.data[k]);
+    if (onProgress) onProgress(Math.min(i + STEP, rows.length), rows.length);
+    await sleep0();
+  }
   return { data, resolvedIdKey };
 }
 
@@ -1091,12 +1115,14 @@ function process() {
   btn.disabled = true;
   btn.textContent = "Memproses...";
 
-  setTimeout(() => {
+  const setProg = (t) => { btn.textContent = "Memproses... " + t; };
+  setTimeout(async () => {
     try {
-      const dopSrc = processSource(state.parsed.dop || [], "Employee ID", "DOP");
-      const hrSrc = processSource(state.parsed.hr || [], "Employee Number", "HR");
-      const absensiSrc = processSource(state.parsed.absensi || [], "Employee No", "ABSENSI");
-      const timestampSrc = processSource(state.parsed.timestamp || [], "Employee No", "TIMESTAMP");
+      setProg("membaca DOP & HR");
+      const dopSrc = await processSourceAsync(state.parsed.dop || [], "Employee ID", "DOP");
+      const hrSrc = await processSourceAsync(state.parsed.hr || [], "Employee Number", "HR");
+      const absensiSrc = await processSourceAsync(state.parsed.absensi || [], "Employee No", "ABSENSI", (n, t) => setProg("Absensi " + Math.round((n / t) * 100) + "%"));
+      const timestampSrc = await processSourceAsync(state.parsed.timestamp || [], "Employee No", "TIMESTAMP", (n, t) => setProg("Timestamp " + Math.round((n / t) * 100) + "%"));
 
       const missingId = [
         ["DOP", dopSrc, state.parsed.dop],
@@ -1259,38 +1285,47 @@ function process() {
         });
       }
 
-      // derive City/Kecamatan/Kelurahan/Province from "Address In" for each
-      // source — best-effort, see parseAddressParts() above.
-      const withAddressParts = (row, suffix) => {
-        const parts = parseAddressParts(row[`Address In_${suffix}`]);
-        return Object.assign({}, row, {
-          [`City_${suffix}`]: parts.city,
-          [`Kecamatan_${suffix}`]: parts.kecamatan,
-          [`Kelurahan_${suffix}`]: parts.kelurahan,
-          [`Province_${suffix}`]: parts.province,
-        });
-      };
-
-      const absensiJoined = leftJoinMaster(absensiSrc.data, master).map((r) =>
-        withAddressParts(Object.assign({}, r.merged, { Record_Type: "Absensi", __matched: r.matched }), "ABSENSI")
-      );
-      const timestampJoined = leftJoinMaster(timestampSrc.data, master).map((r) =>
-        withAddressParts(Object.assign({}, r.merged, { Record_Type: "Timestamp", __matched: r.matched }), "TIMESTAMP")
-      );
-
-      const combined = absensiJoined.concat(timestampJoined);
+      // Gabung tiap baris Absensi/Timestamp ke master + turunan alamat (City/Kecamatan/Kelurahan/Province dari "Address In",
+      // best-effort, lihat parseAddressParts). Dikerjakan bertahap dalam SATU putaran per baris (dulu 3-4 salinan objek per baris
+      // dalam satu proses panjang → halaman macet di data besar).
+      const yieldNow = makeYielder(40);
+      const combined = [];
       const existingKeys = new Set();
-      combined.forEach((row) => Object.keys(row).forEach((k) => existingKeys.add(k)));
+      let matchedCount = 0;
+      const joinInto = async (events, suffix, recordType, label) => {
+        const masterMap = new Map();
+        master.forEach((r) => { const k = r["Employee ID"]; if (k != null && !masterMap.has(k)) masterMap.set(k, r); });
+        const addrKey = "Address In_" + suffix;
+        for (let i = 0; i < events.length; i++) {
+          const row = events[i];
+          const k = row["Employee ID"];
+          const match = k != null ? masterMap.get(k) : undefined;
+          const m = match ? Object.assign({}, row, match, { "Employee ID": k }) : Object.assign({}, row);
+          m.Record_Type = recordType;
+          m.__matched = !!match;
+          const parts = parseAddressParts(m[addrKey]);
+          m["City_" + suffix] = parts.city; m["Kecamatan_" + suffix] = parts.kecamatan; m["Kelurahan_" + suffix] = parts.kelurahan; m["Province_" + suffix] = parts.province;
+          for (const key in m) existingKeys.add(key);
+          if (m.__matched) matchedCount++;
+          combined.push(m);
+          if ((i & 511) === 0) { await yieldNow(); if ((i & 8191) === 0) setProg(label + " " + Math.round((i / events.length) * 100) + "%"); }
+        }
+      };
+      await joinInto(absensiSrc.data, "ABSENSI", "Absensi", "gabung Absensi");
+      await joinInto(timestampSrc.data, "TIMESTAMP", "Timestamp", "gabung Timestamp");
       const columns = buildFinalColumns(existingKeys);
 
-      const finalRows = combined.map((row) => {
+      const finalRows = new Array(combined.length);
+      for (let i = 0; i < combined.length; i++) {
+        const row = combined[i];
         const out = {};
-        columns.forEach((c) => (out[c] = row[c] !== undefined ? row[c] : null));
+        for (let c = 0; c < columns.length; c++) { const col = columns[c]; out[col] = row[col] !== undefined ? row[col] : null; }
         out.__matched = row.__matched;
-        return out;
-      });
+        finalRows[i] = out;
+        combined[i] = null;   // lepas baris mentah segera supaya memori tidak dobel
+        if ((i & 511) === 0) { await yieldNow(); if ((i & 8191) === 0) setProg("menyusun hasil " + Math.round((i / finalRows.length) * 100) + "%"); }
+      }
 
-      const matchedCount = finalRows.filter((r) => r.__matched).length;
       state.result = { columns, rows: finalRows, matchedCount, totalCount: finalRows.length };
 
       // free heavy raw arrays now that we've merged everything we need

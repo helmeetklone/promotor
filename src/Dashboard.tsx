@@ -1,4 +1,5 @@
-// Dashboard.tsx — v158
+// Dashboard.tsx — v159
+//   v159: (tidak ada perubahan di dashboard) mergertool v15 — fix "Page Unresponsive" saat klik Gabungkan & deteksi di data besar (proses gabung bertahap + progres %).
 //   v158: (tidak ada perubahan di dashboard) mergertool v14 — fix "Page Unresponsive" saat Download Excel: Excel kini ditulis bertahap (tanpa membekukan halaman), batas baris naik ke 1.048.575.
 //   v157: (tidak ada perubahan di dashboard) xlsx-to-json.html v3 — fix download hasil convert gagal di file besar (link dilepas terlalu cepat; kini ada tombol Download per bagian).
 //   v156: (tidak ada perubahan di dashboard) xlsx-to-json.html naik ke v2 — file Excel besar (sheet > ±500 juta karakter XML) tidak lagi terbaca "kosong": dibaca bertahap (public/xlsx-stream.js) lalu dipecah otomatis.
@@ -4089,7 +4090,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v158</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v159</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>
