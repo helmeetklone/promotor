@@ -123,7 +123,7 @@
   <div class="logo">&#128260;</div>
   <div>
     <h1>XLSX &rarr; JSON CONVERTER</h1>
-    <p class="subtitle">Tool universal — file Excel apa aja, sheet apa aja, jadi JSON · v2 (mode hemat memori untuk file besar)</p>
+    <p class="subtitle">Tool universal — file Excel apa aja, sheet apa aja, jadi JSON · v3 (mode hemat memori untuk file besar)</p>
   </div>
 </header>
 
@@ -171,6 +171,7 @@
       <button class="ghost" id="resetBtn" type="button">Reset</button>
     </div>
 
+    <div class="sheet-list" id="dlList" style="display:none;"></div>
     <div class="preview" id="preview" style="display:none;"></div>
   </div>
 
@@ -442,11 +443,20 @@ async function convertStreamMode() {
         parts.forEach((b, i) => files.push([parts.length > 1 ? `${baseName}${tag}_part${i + 1}of${parts.length}.${ext}` : `${baseName}${tag}.${ext}`, b]));
       });
     }
-    files.forEach(([fn, b], i) => setTimeout(() => {
-      triggerDownload(b, fn);
-      statusTxt.textContent = `Mengunduh file ${i + 1} dari ${files.length}...`;
-      if (i === files.length - 1) setTimeout(() => { statusTxt.textContent = `Selesai — ${files.length} file ke-download`; statusTxt.className = "status ok"; }, 400);
-    }, i * 600));
+    // Banyak file sekaligus sering diblokir browser → tiap bagian dikasih tombol sendiri (klik = 1 download yang pasti jalan).
+    const dl = document.getElementById("dlList");
+    dl.innerHTML = ""; dl.style.display = "block";
+    const mb = (b) => (b.size / 1048576).toFixed(1) + " MB";
+    files.forEach(([fn, b]) => {
+      const row = document.createElement("div"); row.className = "sheet-item";
+      const nm = document.createElement("span"); nm.textContent = fn + " — " + mb(b);
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "primary"; btn.style.cssText = "padding:4px 12px;font-size:12px;"; btn.textContent = "⬇ Download";
+      btn.addEventListener("click", () => { triggerDownload(b, fn); btn.textContent = "✓ Sudah diklik (cek folder Download)"; });
+      row.append(nm, btn); dl.appendChild(row);
+    });
+    if (files.length === 1) triggerDownload(files[0][1], files[0][0]);
+    statusTxt.textContent = files.length === 1 ? "Selesai — file ke-download" : `Selesai — klik tombol Download di tiap bagian (${files.length} file)`;
+    statusTxt.className = "status ok";
     const first = writers[selected[0]];
     const total = selected.reduce((a, k) => a + writers[k].rows, 0);
     preview.style.display = "block";
@@ -551,14 +561,18 @@ function triggerDownload(blob, filename) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  // jangan dilepas langsung: download file besar belum sempat mulai & jadi gagal
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 10 * 60 * 1000);
 }
 
 document.getElementById("resetBtn").addEventListener("click", () => {
   state.file = null;
   state.workbook = null;
   state.stream = null;
+  document.getElementById("dlList").style.display = "none";
   state.sheetNames = [];
   resultCard.style.display = "none";
   fileInput.value = "";
