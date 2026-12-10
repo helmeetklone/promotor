@@ -1,4 +1,5 @@
-// Dashboard.tsx — v155
+// Dashboard.tsx — v156
+//   v156: (tidak ada perubahan di dashboard) xlsx-to-json.html naik ke v2 — file Excel besar (sheet > ±500 juta karakter XML) tidak lagi terbaca "kosong": dibaca bertahap (public/xlsx-stream.js) lalu dipecah otomatis.
 //   v155: Tanya Data bisa sampai level nama & detail promotor — cari nama (toleran salah ketik/beda spasi), kartu detail (profil, peringkat, anomali per jenis & per hari), bandingkan 2 promotor, daftar nama per filter, dan pertanyaan lanjutan seperti "siapa namanya?".
 //   v154: (tidak ada perubahan di dashboard) mergertool.html naik ke v13 — fix Out of Memory saat Download CSV di data besar (CSV ditulis bertahap).
 // Dashboard.tsx — v153
@@ -4086,7 +4087,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v155</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v156</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>

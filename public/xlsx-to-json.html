@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>XLSX &rarr; JSON Converter</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
+<script src="xlsx-stream.js"></script>
 <style>
   :root {
     --bg: #0F1318;
@@ -121,7 +123,7 @@
   <div class="logo">&#128260;</div>
   <div>
     <h1>XLSX &rarr; JSON CONVERTER</h1>
-    <p class="subtitle">Tool universal — file Excel apa aja, sheet apa aja, jadi JSON</p>
+    <p class="subtitle">Tool universal — file Excel apa aja, sheet apa aja, jadi JSON · v2 (mode hemat memori untuk file besar)</p>
   </div>
 </header>
 
@@ -197,7 +199,7 @@
 </main>
 
 <script>
-const state = { file: null, workbook: null, sheetNames: [] };
+const state = { file: null, workbook: null, sheetNames: [], stream: null };
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("fileInput");
@@ -254,8 +256,13 @@ async function handleFile(file) {
   }
 
   // defer the heavy read so "Membaca..." actually paints first
+  state.stream = null; state.workbook = null;
   setTimeout(async () => {
+    const canStream = /\.xlsx$/i.test(file.name) && window.XlsxStream && window.fflate;
     try {
+      // file besar: langsung mode bertahap. SheetJS membaca 1 sheet sebagai 1 string; kalau > ~500 juta karakter
+      // sheet-nya diam-diam dibuang (muncul "kosong" tanpa error).
+      if (canStream && file.size > STREAM_ABOVE) { await loadStream(file); return; }
       const buf = await file.arrayBuffer();
       // dense mode + disabling unneeded parsing features keeps memory usage
       // down for large files (community SheetJS has no true streaming read)
@@ -267,12 +274,17 @@ async function handleFile(file) {
         cellFormula: false,
         bookVBA: false,
       });
+      // ada sheet yang terbaca kosong padahal file lumayan besar → kemungkinan terpotong, ulangi dengan mode bertahap
+      if (canStream && file.size > 5 * 1024 * 1024 && wb.SheetNames.some((n) => !wb.Sheets[n] || !wb.Sheets[n]["!ref"])) {
+        try { await loadStream(file); return; } catch (e2) { /* lanjut pakai hasil SheetJS */ }
+      }
       state.workbook = wb;
       state.sheetNames = wb.SheetNames;
       renderSheetList();
       statusTxt.textContent = "Siap dikonversi";
       statusTxt.className = "status ok";
     } catch (e) {
+      if (canStream) { try { await loadStream(file); return; } catch (e2) { /* tampilkan error asli di bawah */ } }
       statusTxt.textContent = "Gagal membaca file";
       statusTxt.className = "status err";
       showError("Gagal membaca file: " + e.message + ". Kalau file ini besar, coba dari browser desktop (Chrome/Edge) — memori HP sering nggak cukup buat file Excel besar.");
@@ -280,11 +292,26 @@ async function handleFile(file) {
   }, 30);
 }
 
+const STREAM_ABOVE = 30 * 1024 * 1024;
+async function loadStream(file) {
+  statusTxt.textContent = "Membaca struktur file... 0%";
+  const meta = await XlsxStream.scan(file, (p) => { statusTxt.textContent = `Membaca struktur file... ${Math.round(p * 100)}%`; });
+  if (!meta.sheets.length) throw new Error("Tidak ada sheet yang terbaca");
+  state.workbook = null; state.stream = meta; state.sheetNames = meta.sheets.map((x) => x.name);
+  renderSheetList();
+  // file besar → hasilnya juga besar; pecah otomatis biar tiap bagian aman di-download
+  const sp = document.getElementById("optSplit");
+  if (!sp.checked) { sp.checked = true; document.getElementById("splitMb").disabled = false; document.getElementById("splitMb").value = 50; }
+  showWarn("Mode hemat memori aktif: file ini terlalu besar untuk dibaca sekaligus, jadi dibaca bertahap dan hasilnya otomatis dipecah per ±50 MB (bisa kamu ubah). Bagian-bagiannya bisa digabung lagi lewat kotak \"Gabungkan file JSON/NDJSON\" di bawah.");
+  statusTxt.textContent = "Siap dikonversi (mode hemat memori)";
+  statusTxt.className = "status ok";
+}
+
 function renderSheetList() {
   sheetList.innerHTML = "";
   state.sheetNames.forEach((name, i) => {
-    const ws = state.workbook.Sheets[name];
-    const ref = ws["!ref"] || "";
+    const ws = state.stream ? null : state.workbook.Sheets[name];
+    const ref = state.stream ? (state.stream.sheets[i].dim || "(ukuran terbaca saat convert)") : (ws && ws["!ref"]) || "";
     const label = document.createElement("label");
     label.className = "sheet-item";
     label.innerHTML = `<input type="checkbox" data-sheet="${name}" ${i === 0 ? "checked" : ""} /> ${name} <span class="sheet-meta">${ref || "kosong"}</span>`;
@@ -354,8 +381,88 @@ function downloadRows(rows, filename, asNdjson) {
   }
 }
 
+// ── Convert untuk mode hemat memori: baris diparse bertahap dan langsung ditulis ke potongan Blob ──
+function makeSheetWriter(ndjson, splitBytes) {
+  const w = { headers: null, rows: 0, preview: [], parts: [], pieces: [], cur: [], curChars: 0, partChars: 0, partRows: 0 };
+  const flush = () => { if (w.cur.length) { w.pieces.push(new Blob([w.cur.join("")])); w.cur = []; w.curChars = 0; } };
+  w.closePart = () => {
+    flush();
+    if (!w.partRows && w.parts.length) { w.pieces = []; return; }
+    w.parts.push(new Blob(ndjson ? w.pieces : ["[", ...w.pieces, "]"], { type: ndjson ? "application/x-ndjson" : "application/json" }));
+    w.pieces = []; w.partChars = 0; w.partRows = 0;
+  };
+  w.onRow = (r) => {
+    if (!w.headers) { w.headers = dedupeHeaders(r); return; }
+    const o = {};
+    for (let i = 0; i < w.headers.length; i++) o[w.headers[i]] = r[i] !== undefined ? r[i] : null;
+    if (w.preview.length < 5) w.preview.push(o);
+    const js = JSON.stringify(o);
+    const piece = (w.partRows ? (ndjson ? "\n" : ",") : "") + js;
+    w.cur.push(piece); w.curChars += piece.length; w.partChars += piece.length; w.partRows++; w.rows++;
+    if (w.curChars > 8e6) flush();
+    if (splitBytes && w.partChars >= splitBytes) w.closePart();
+  };
+  return w;
+}
+
+async function convertStreamMode() {
+  const selected = getSelectedSheets();
+  if (selected.length === 0) { showError("Pilih minimal 1 sheet dulu."); return; }
+  const mergeAll = document.getElementById("optAllSheets").checked;
+  const ndjson = document.getElementById("optNdjson").checked;
+  const doSplit = document.getElementById("optSplit").checked;
+  const splitBytes = doSplit ? (parseFloat(document.getElementById("splitMb").value) || 10) * 1024 * 1024 : 0;
+  const merged = mergeAll && selected.length > 1 && !doSplit;
+  convertBtn.disabled = true; convertBtn.textContent = "Mengonversi...";
+  try {
+    const meta = state.stream;
+    const baseName = state.file.name.replace(/\.(xlsx|xls)$/i, "");
+    const writers = {}, targets = {};
+    selected.forEach((name) => {
+      const sh = meta.sheets.find((x) => x.name === name);
+      writers[name] = makeSheetWriter(merged ? false : ndjson, splitBytes);
+      targets[sh.path] = writers[name].onRow;
+    });
+    statusTxt.className = "status";
+    await XlsxStream.readSheets(state.file, meta, targets, (p) => {
+      const n = selected.reduce((a, k) => a + writers[k].rows, 0);
+      statusTxt.textContent = `Mengonversi... ${Math.round(p * 100)}% · ${n.toLocaleString("id-ID")} baris`;
+    });
+    selected.forEach((name) => writers[name].closePart());
+    const files = [];
+    if (merged) {
+      const bl = ["{"];
+      selected.forEach((name, i) => { bl.push((i ? "," : "") + JSON.stringify(name) + ":", writers[name].parts[0] || new Blob(["[]"])); });
+      bl.push("}");
+      files.push([`${baseName}.json`, new Blob(bl, { type: "application/json" })]);
+    } else {
+      selected.forEach((name) => {
+        const w = writers[name]; const tag = selected.length > 1 ? "_" + name : ""; const ext = ndjson ? "ndjson" : "json";
+        const parts = w.parts.length ? w.parts : [new Blob([ndjson ? "" : "[]"])];
+        parts.forEach((b, i) => files.push([parts.length > 1 ? `${baseName}${tag}_part${i + 1}of${parts.length}.${ext}` : `${baseName}${tag}.${ext}`, b]));
+      });
+    }
+    files.forEach(([fn, b], i) => setTimeout(() => {
+      triggerDownload(b, fn);
+      statusTxt.textContent = `Mengunduh file ${i + 1} dari ${files.length}...`;
+      if (i === files.length - 1) setTimeout(() => { statusTxt.textContent = `Selesai — ${files.length} file ke-download`; statusTxt.className = "status ok"; }, 400);
+    }, i * 600));
+    const first = writers[selected[0]];
+    const total = selected.reduce((a, k) => a + writers[k].rows, 0);
+    preview.style.display = "block";
+    preview.textContent = JSON.stringify(first.preview, null, 2) + `\n... (${total.toLocaleString("id-ID")} baris total, ${files.length} file)`;
+    if (total === 0) showWarn("Sheet yang dipilih tidak punya baris data.");
+  } catch (e) {
+    showError("Gagal konversi: " + e.message);
+    statusTxt.textContent = "Gagal konversi"; statusTxt.className = "status err";
+  } finally {
+    convertBtn.disabled = false; convertBtn.textContent = "Convert & Download";
+  }
+}
+
 convertBtn.addEventListener("click", () => {
   hideError();
+  if (state.stream) { convertStreamMode(); return; }
   if (!state.workbook) return;
   const selected = getSelectedSheets();
   if (selected.length === 0) {
@@ -451,6 +558,7 @@ function triggerDownload(blob, filename) {
 document.getElementById("resetBtn").addEventListener("click", () => {
   state.file = null;
   state.workbook = null;
+  state.stream = null;
   state.sheetNames = [];
   resultCard.style.display = "none";
   fileInput.value = "";
