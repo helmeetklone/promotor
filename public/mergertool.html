@@ -3,10 +3,13 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<!-- mergertool.html — v13
+<!-- mergertool.html — v14
+     v14: fix halaman "Page Unresponsive" (macet) saat Download Excel: Excel dulu dibuat sekali jalan di satu proses panjang. Kini ditulis BERTAHAP
+          (1.000 baris per putaran, langsung dikompres) sehingga halaman tetap hidup + ada progres %. Batas baris naik ke batas Excel (1.048.575).
+          Isi sel sama (angka tetap angka, tanggal tetap tanggal). Tanpa koneksi ke CDN fflate, otomatis pakai cara lama (maks 50.000 baris).
      v13: fix "Aw, Snap! Out of Memory" saat Download CSV di data besar: CSV kini ditulis bertahap (potongan 2.000 baris), langsung ke disk lewat
           dialog "Simpan sebagai" (Chrome/Edge) atau lewat Blob bertahap bila tidak didukung — tidak lagi dijadikan satu teks raksasa. Isi file sama persis.
-          Download Excel ditolak dengan pesan jelas bila >200.000 baris (pakai CSV). Link unduhan tidak dilepas terlalu cepat.
+          (v14: batas Excel naik ke 1.048.575 baris, lihat di atas). Link unduhan tidak dilepas terlalu cepat.
      v12
      v12: NIK dengan >1 baris di file GAR flat sekarang DIJUMLAH (GAR/NCA/Fresh Imei/Good/Bad/Unidentified), bukan
          ambil baris pertama. Dicek ke file NCA (1 baris/NIK): dari 548 NIK ganda, baris pertama cocok cuma 1,
@@ -42,6 +45,7 @@
 -->
 <title>Promotor Anomaly Merge</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
 <style>
   :root {
     --bg: #0F1318;
@@ -179,7 +183,7 @@
     <div class="logo">&#128225;</div>
     <div>
       <h1>PROMOTOR ANOMALY MERGE</h1>
-      <p class="subtitle">DOP &middot; File_HR &middot; Absensi &middot; Timestamp &middot; OM/Outlet Master &middot; GAR &middot; NCA &rarr; 1 tabel deteksi &middot; v13</p>
+      <p class="subtitle">DOP &middot; File_HR &middot; Absensi &middot; Timestamp &middot; OM/Outlet Master &middot; GAR &middot; NCA &rarr; 1 tabel deteksi &middot; v14</p>
     </div>
   </div>
   <button class="ghost" id="resetBtn" style="display:none;" type="button">&#8634; Mulai ulang</button>
@@ -1434,25 +1438,103 @@ function withButtonBusy(btn, busyText, fn) {
   }, 30);
 }
 
-function downloadExcel() {
+// ── XLSX ditulis bertahap (tanpa SheetJS) ──
+// SheetJS membuat seluruh sheet sekaligus di satu proses panjang → Chrome menandai halaman "tidak merespons" di data besar.
+// Di sini XML sheet dibuat per 1.000 baris dan langsung dikompres (fflate), dengan jeda antar putaran supaya layar tetap hidup.
+const XLSX_ROW_MAX = 1048575;
+const xmlEsc = (t) => t.replace(/[<>&"\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c] || ""));
+function xlsxColName(i) { let n = i + 1, t = ""; while (n > 0) { const m = (n - 1) % 26; t = String.fromCharCode(65 + m) + t; n = Math.floor((n - 1) / 26); } return t; }
+async function buildXlsxBlob(rows, columns, sheetName, onProgress) {
+  const enc = new TextEncoder();
+  const parts = [];
+  let failure = null;
+  const zip = new fflate.Zip((err, chunk) => { if (err) failure = err; else parts.push(chunk); });
+  const addText = (name, text) => { const f = new fflate.ZipDeflate(name, { level: 1 }); zip.add(f); f.push(enc.encode(text), true); };
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+  const HDR = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  addText("[Content_Types].xml", HDR + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+  addText("_rels/.rels", HDR + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  addText("xl/workbook.xml", HDR + `<workbook ${NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xmlEsc(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`);
+  addText("xl/_rels/workbook.xml.rels", HDR + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  // style 0 = biasa, 1 = tanggal+jam, 2 = jam saja, 3 = header tebal
+  addText("xl/styles.xml", HDR + `<styleSheet ${NS}><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="22" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="20" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`);
+  const sh = new fflate.ZipDeflate("xl/worksheets/sheet1.xml", { level: 1 });
+  zip.add(sh);
+  const colRef = columns.map((_, i) => xlsxColName(i));
+  const lastRef = colRef[colRef.length - 1] + (rows.length + 1);
+  let head = HDR + `<worksheet ${NS}><dimension ref="A1:${lastRef}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData><row r="1">`;
+  columns.forEach((c, i) => { head += `<c r="${colRef[i]}1" t="inlineStr" s="3"><is><t xml:space="preserve">${xmlEsc(String(c))}</t></is></c>`; });
+  head += "</row>";
+  sh.push(enc.encode(head), false);
+  const STEP = 1000;
+  for (let i = 0; i < rows.length; i += STEP) {
+    const end = Math.min(i + STEP, rows.length);
+    let x = "";
+    for (let k = i; k < end; k++) {
+      const row = rows[k], rn = k + 2;
+      x += `<row r="${rn}">`;
+      for (let c = 0; c < columns.length; c++) {
+        const v = row[columns[c]];
+        if (v == null || v === "") continue;
+        const ref = colRef[c] + rn;
+        if (typeof v === "number") { if (isFinite(v)) x += `<c r="${ref}"><v>${v}</v></c>`; }
+        else if (typeof v === "boolean") x += `<c r="${ref}" t="b"><v>${v ? 1 : 0}</v></c>`;
+        else if (v instanceof Date) { const t = v.getTime(); if (isFinite(t)) x += `<c r="${ref}" s="${v.getFullYear() <= 1900 ? 2 : 1}"><v>${(t - v.getTimezoneOffset() * 60000) / 86400000 + 25569}</v></c>`; }
+        else { let t = String(v); if (t.length > 32767) t = t.slice(0, 32767); x += `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(t)}</t></is></c>`; }
+      }
+      x += "</row>";
+    }
+    sh.push(enc.encode(x), false);
+    if (failure) throw failure;
+    onProgress(end, rows.length);
+    await new Promise((res) => setTimeout(res, 0));   // beri napas: layar update, halaman tetap merespons
+  }
+  sh.push(enc.encode("</sheetData></worksheet>"), true);
+  zip.end();
+  if (failure) throw failure;
+  return new Blob(parts, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+async function downloadExcel() {
   const r = state.result;
   if (!r) return;
-  const nRows = getFilteredRows().length;
-  if (nRows > 200000) {
-    showWarn("Data terlalu besar untuk Excel (" + nRows.toLocaleString("id-ID") + " baris) — browser bisa kehabisan memori. Pakai tombol \"Download CSV\" (ditulis bertahap, aman untuk data besar).");
+  const btn = document.getElementById("downloadBtn");
+  const rows = getFilteredRows();
+  const nRows = rows.length;
+  const canStream = typeof fflate !== "undefined";
+  const limit = canStream ? XLSX_ROW_MAX : 50000;
+  if (nRows > limit) {
+    showWarn("Data terlalu besar untuk Excel (" + nRows.toLocaleString("id-ID") + " baris" + (canStream ? ", batas Excel 1.048.575" : "") + "). Pakai tombol \"Download CSV\" (ditulis bertahap, aman untuk data besar).");
     return;
   }
-  withButtonBusy(document.getElementById("downloadBtn"), "⏳ Menyiapkan file...", () => {
-    const exportRows = getFilteredRows().map((row) => {
-      const copy = Object.assign({}, row);
-      delete copy.__matched;
-      return copy;
+  if (!canStream) {
+    // cara lama (sekali jalan) — hanya cadangan kalau pustaka fflate gagal dimuat
+    withButtonBusy(btn, "⏳ Menyiapkan file...", () => {
+      const exportRows = rows.map((row) => { const copy = Object.assign({}, row); delete copy.__matched; return copy; });
+      const ws = XLSX.utils.json_to_sheet(exportRows, { header: r.columns });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Anomali_Deteksi");
+      XLSX.writeFile(wb, "Anomali_Deteksi_Promotor.xlsx");
     });
-    const ws = XLSX.utils.json_to_sheet(exportRows, { header: r.columns });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Anomali_Deteksi");
-    XLSX.writeFile(wb, "Anomali_Deteksi_Promotor.xlsx");
-  });
+    return;
+  }
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "⏳ Menyiapkan file...";
+  try {
+    await new Promise((res) => setTimeout(res, 30));
+    const blob = await buildXlsxBlob(rows, r.columns, "Anomali_Deteksi", (n, total) => { btn.textContent = "⏳ Menulis Excel... " + Math.round((n / total) * 100) + "%"; });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "Anomali_Deteksi_Promotor.xlsx";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);   // jangan dilepas langsung: file besar bisa batal terunduh
+  } catch (e) {
+    showWarn("Gagal membuat Excel: " + (e && e.message ? e.message : e) + ". Coba Download CSV.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
 }
 
 // CSV is far cheaper to generate than XLSX for large datasets — no styling,
