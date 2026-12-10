@@ -1,4 +1,7 @@
-// Dashboard.tsx — v159
+// Dashboard.tsx — v160
+//   v160: (1) daftar Cluster tidak lagi hanya yang HURUF BESAR semua — nama cluster asli campuran ("JB-Jakarta", "NS-Medan Dairi") dulu ikut tersaring sehingga cuma BN-NTB/BN-NTT/NS-NAD yang muncul;
+//         (2) tanggal Timestamp/Absensi dibaca lebih toleran (kolom cadangan Date In/Creation Date, serial Excel sebagai teks, dd/mm/yyyy) — kalau tanggal tidak terbaca, kunjungan dulu menyatu per promotor (19rb jadi ±1rb) dan masa kerja kosong;
+//         (3) Overview kosong sekarang menjelaskan sebabnya (berapa promotor punya GAR/NCA dan masa kerja); masa kerja tetap dihitung (pakai hari ini) bila tanggal rekam tidak terbaca.
 //   v159: (tidak ada perubahan di dashboard) mergertool v15 — fix "Page Unresponsive" saat klik Gabungkan & deteksi di data besar (proses gabung bertahap + progres %).
 //   v158: (tidak ada perubahan di dashboard) mergertool v14 — fix "Page Unresponsive" saat Download Excel: Excel kini ditulis bertahap (tanpa membekukan halaman), batas baris naik ke 1.048.575.
 //   v157: (tidak ada perubahan di dashboard) xlsx-to-json.html v3 — fix download hasil convert gagal di file besar (link dilepas terlalu cepat; kini ada tombol Download per bagian).
@@ -450,8 +453,9 @@ function formatDateShort(v) {
 // nampilin angka masa kerja dulu.
 function monthsBetween(joinDateVal, refDateVal) {
   const from = parseAnyDate(joinDateVal);
-  const to = parseAnyDate(refDateVal);
-  if (!from || !to) return null;
+  // tanggal referensi tidak terbaca → pakai hari ini daripada masa kerja kosong (kosong = Overview & target NCA ikut kosong)
+  const to = parseAnyDate(refDateVal) || new Date();
+  if (!from) return null;
   let months = (to.getFullYear() - from.getFullYear()) * 12 + (to.getMonth() - from.getMonth());
   if (to.getDate() < from.getDate()) months -= 1;
   return Math.max(0, months);
@@ -555,8 +559,41 @@ function parseAnyDate(v) {
     const epoch = Date.UTC(1899, 11, 30);
     return new Date(epoch + v * 86400000);
   }
+  if (typeof v === "string") {
+    const s = v.trim();
+    // serial Excel yang ikut tertulis sebagai teks di CSV (mis. "46327" / "46327,29")
+    if (/^\d{5}([.,]\d+)?$/.test(s)) return new Date(Date.UTC(1899, 11, 30) + parseFloat(s.replace(",", ".")) * 86400000);
+    // dd/mm/yyyy atau dd-mm-yyyy (+ jam opsional) — format Indonesia, bukan mm/dd
+    const m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (m) {
+      const d2 = new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+      return Number.isNaN(d2.getTime()) ? null : d2;
+    }
+  }
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+// Tanggal hari (YYYY-MM-DD) dari nilai apa pun (teks ISO, Date, serial Excel, dd/mm/yyyy). Dipakai buat mengelompokkan kunjungan per hari
+// dan sebagai cadangan kalau kolom tanggal utama kosong/berformat beda.
+function dayKey(v) {
+  if (v == null || v === "" || v === "-") return null;
+  if (typeof v === "string") {
+    const m = v.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + "-" + m[2] + "-" + m[3];
+  }
+  const d = parseAnyDate(v);
+  if (!d) return null;
+  const utc = typeof v === "number" || (typeof v === "string" && /^\d{5}([.,]\d+)?$/.test(v.trim()));
+  const y = utc ? d.getUTCFullYear() : d.getFullYear(), mo = (utc ? d.getUTCMonth() : d.getMonth()) + 1, da = utc ? d.getUTCDate() : d.getDate();
+  return y + "-" + String(mo).padStart(2, "0") + "-" + String(da).padStart(2, "0");
+}
+// Tanggal kejadian satu baris: kolom utama dulu, lalu cadangan (nama kolom tanggal beda antar file/bulan).
+const TS_DATE_COLS = ["Date_TIMESTAMP", "Date In_TIMESTAMP", "Creation Date_TIMESTAMP"];
+const AB_DATE_COLS = ["Date_ABSENSI", "Time In_ABSENSI", "Creation Date_ABSENSI"];
+function rowDateRaw(r, cols) {
+  for (const c of cols) { const v = r[c]; if (v != null && v !== "" && v !== "-" && parseAnyDate(v)) return v; }
+  return null;
 }
 
 // Fair status-anomaly check: only flags when we can PROVE the attendance/
@@ -721,15 +758,16 @@ function processAbsensi(rows, moveThresholdM, shortHr, longHr) {
     const endDate = r["End Date_HR"] ?? r["End Date_DOP"] ?? null;
     const joinDate = r["Join Date_DOP"] ?? null;
     const pencapaian = extractPencapaianFields(r);
-    const tenureMonths = monthsBetween(joinDate, r["Date_ABSENSI"]);
-    const statusCheck = checkStatusAnomaly(status, r["Date_ABSENSI"], endDate);
+    const dateRaw = rowDateRaw(r, AB_DATE_COLS);
+    const tenureMonths = monthsBetween(joinDate, dateRaw);
+    const statusCheck = checkStatusAnomaly(status, dateRaw, endDate);
     const noCoord = !hasIn;
     const noClockOut = !String(r["Time Out_ABSENSI"] || "").trim();
     const shortShift = durHr !== null && durHr < shortHr;
     const longShift = durHr !== null && durHr > longHr;
 
     return {
-      date: r["Date_ABSENSI"] || "-",
+      date: dayKey(dateRaw) || dateRaw || "-",
       employee_id: r["Employee ID"] || "-",
       employee_name: r["Employee Name_ABSENSI"] || r["Employee ID"] || "-",
       region: r["Region_DOP"] || "-",
@@ -902,7 +940,7 @@ function processTimestamp(rows, storeThresholdM) {
   // di 3 zona waktu berbeda dalam 1 hari), jadi group dulu sebelum dinilai.
   const groups = new Map();
   scopedRows.forEach((r) => {
-    const key = (r["Employee ID"] ?? "-") + "|" + (r["Date_TIMESTAMP"] || "-");
+    const key = (r["Employee ID"] ?? "-") + "|" + (dayKey(rowDateRaw(r, TS_DATE_COLS)) || "-");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   });
@@ -914,8 +952,9 @@ function processTimestamp(rows, storeThresholdM) {
     const endDate = first["End Date_HR"] ?? first["End Date_DOP"] ?? null;
     const joinDate = first["Join Date_DOP"] ?? null;
     const pencapaian = extractPencapaianFields(first);
-    const tenureMonths = monthsBetween(joinDate, first["Date_TIMESTAMP"]);
-    const statusCheck = checkStatusAnomaly(status, first["Date_TIMESTAMP"], endDate);
+    const dateRaw = rowDateRaw(first, TS_DATE_COLS);
+    const tenureMonths = monthsBetween(joinDate, dateRaw);
+    const statusCheck = checkStatusAnomaly(status, dateRaw, endDate);
 
     // Out Store: OM/koordinat toko nggak dipakai (kerja keliling) — lihat processAbsensi.
     const isOutStore = classifyPromotorType(position) === "Out Store Promotor";
@@ -963,7 +1002,7 @@ function processTimestamp(rows, storeThresholdM) {
     const noOutletData = !isOutStore && !outlet && checks.some((c) => c.lat != null);
 
     return {
-      date: first["Date_TIMESTAMP"] || "-",
+      date: dayKey(dateRaw) || dateRaw || "-",
       employee_id: first["Employee ID"] || "-",
       employee_name: first["Employee Name_TIMESTAMP"] || first["Employee ID"] || "-",
       region: first["Region_DOP"] || "-",
@@ -2723,7 +2762,10 @@ function computeOverview(timestampResult, absensiResult) {
     per.set(r.employee_id, e);
   });
   const items = [];
+  const diag = { orang: per.size, adaNca: 0, adaMasaKerja: 0 };
   per.forEach((e) => {
+    if (e.p) diag.adaNca++;
+    if (e.tenure != null) diag.adaMasaKerja++;
     if (!e.p || e.tenure == null) return;
     const target = getTargetNCA(e.tenure);
     if (target == null) return;
@@ -2756,7 +2798,7 @@ function computeOverview(timestampResult, absensiResult) {
   };
   const top = (t, n = 5) => [...byTipe(t)].sort((a, b) => b.ratio - a.ratio || b.value - a.value).slice(0, n);
   return {
-    total: items.length, minDate, maxDate,
+    total: items.length, minDate, maxDate, diag,
     all: summarize(items), inStore: summarize(byTipe("In Store Promotor")), outStore: summarize(byTipe("Out Store Promotor")),
     regionRows, top, ekstremCount: items.filter((x) => x.ekstrem).length,
   };
@@ -2776,7 +2818,17 @@ function OverviewView({ ov, sum, onPerson }) {
   if (!ov || ov.total === 0) {
     return (
       <div className="bg-white border border-gray-200 rounded-xl p-6 text-sm text-gray-500">
-        Data NCA/GAR belum ada di CSV yang di-upload, jadi Overview belum bisa ditampilkan. Gabungkan file GAR/NCA lewat merger tool, lalu upload ulang. Tab "Detail" tetap bisa dipakai.
+        {ov && ov.diag && ov.diag.orang > 0 ? (
+          <>
+            Overview belum bisa ditampilkan. Dari {ov.diag.orang.toLocaleString("id-ID")} promotor di data: {ov.diag.adaNca.toLocaleString("id-ID")} punya angka GAR/NCA dan {ov.diag.adaMasaKerja.toLocaleString("id-ID")} punya masa kerja (butuh Join Date dari DOP).{" "}
+            {ov.diag.adaNca === 0
+              ? "Artinya file GAR/NCA belum ikut tergabung (atau NIK-nya tidak cocok dengan File_HR) — cek slot GAR/NCA di merger tool lalu gabungkan ulang."
+              : "Artinya Join Date_DOP kosong di hasil gabungan — cek file DOP dan kolom Employee ID-nya di merger tool."}{" "}
+            Tab "Detail" tetap bisa dipakai.
+          </>
+        ) : (
+          <>Data NCA/GAR belum ada di CSV yang di-upload, jadi Overview belum bisa ditampilkan. Gabungkan file GAR/NCA lewat merger tool, lalu upload ulang. Tab "Detail" tetap bisa dipakai.</>
+        )}
       </div>
     );
   }
@@ -3924,7 +3976,7 @@ export default function Dashboard() {
   // filters out stray typo/inconsistent entries (e.g. "Central" alongside
   // "CENTRAL JAVA") that only ever have a handful of rows.
   const MIN_GROUP_SIZE = 3;
-  const groupOptionsByCount = (rows, key) => {
+  const groupOptionsByCount = (rows, key, capsOnly = false) => {
     const idsByValue = new Map();
     rows.forEach((r) => {
       const value = r[key];
@@ -3939,14 +3991,16 @@ export default function Dashboard() {
       // (e.g. "CENTRAL JAVA", "KALIMANTAN"). Inconsistent Title-Case
       // duplicates (e.g. "Central", "Kalimantan") are stray/typo entries —
       // filter them out rather than guessing by name.
-      .filter(([value]) => value === value.toUpperCase())
+      // Filter huruf besar HANYA untuk Region. Nama Cluster asli memang campuran ("JB-Jakarta", "NS-Medan Dairi"),
+      // dulu ikut tersaring sehingga cuma cluster yang semua huruf besar (BN-NTB, BN-NTT, NS-NAD) yang muncul.
+      .filter(([value]) => !capsOnly || value === value.toUpperCase())
       .map(([value]) => value)
       .sort();
   };
 
   const regionOptions = useMemo(() => {
     if (!rawRows) return [];
-    return groupOptionsByCount(rawRows, "Region_DOP");
+    return groupOptionsByCount(rawRows, "Region_DOP", true);
   }, [rawRows]);
 
   const clusterOptions = useMemo(() => {
@@ -4090,7 +4144,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v159</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v160</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>
