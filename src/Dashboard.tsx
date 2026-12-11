@@ -1,5 +1,6 @@
-// Dashboard.tsx — v161
-//   v161: baris "Isi file → dihitung → tidak dihitung (alasan)" di bawah filter, supaya selisih Total Promotor vs jumlah ID di CSV langsung kelihatan.
+// Dashboard.tsx — v162
+//   v162: teks alasan jumlah promotor dibuat kalimat penjelasan utuh (hitungan ID unik − tidak dihitung = dihitung).
+//   v161: kotak penjelasan "Kenapa jumlah promotor yang terbaca N?" + baris "Isi file → dihitung → tidak dihitung (alasan)" di bawah filter, supaya selisih Total Promotor vs jumlah ID di CSV langsung kelihatan.
 //   v160: (1) daftar Cluster tidak lagi hanya yang HURUF BESAR semua — nama cluster asli campuran ("JB-Jakarta", "NS-Medan Dairi") dulu ikut tersaring sehingga cuma BN-NTB/BN-NTT/NS-NAD yang muncul;
 //         (2) tanggal Timestamp/Absensi dibaca lebih toleran (kolom cadangan Date In/Creation Date, serial Excel sebagai teks, dd/mm/yyyy) — kalau tanggal tidak terbaca, kunjungan dulu menyatu per promotor (19rb jadi ±1rb) dan masa kerja kosong;
 //         (3) Overview kosong sekarang menjelaskan sebabnya (berapa promotor punya GAR/NCA dan masa kerja); masa kerja tetap dihitung (pakai hari ini) bila tanggal rekam tidak terbaca.
@@ -4160,12 +4161,16 @@ export default function Dashboard() {
               </div>
             )}
             {recon && (
-              <div className="text-[0.6875rem] text-gray-500 -mt-2 mb-3 px-1">
-                Isi file: {recon.rows.toLocaleString("id-ID")} baris, {recon.unik.toLocaleString("id-ID")} Employee ID unik →{" "}
-                <b className="text-gray-700">{recon.counted.toLocaleString("id-ID")} dihitung sebagai promotor</b>.
-                Tidak dihitung: {recon.role.toLocaleString("id-ID")} ID bukan In/Out Store (SPV, Canvasser, posisi kosong, dll)
-                {" "}dan {recon.nonAct.toLocaleString("id-ID")} ID berstatus Non-Active/Terminate
-                {recon.kosong ? ", plus baris tanpa Employee ID" : ""}.
+              <div className="text-xs text-gray-600 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2 mb-3 leading-relaxed">
+                <b className="text-gray-800">Kenapa jumlah promotor yang terbaca {recon.counted.toLocaleString("id-ID")}?</b>{" "}
+                File berisi {recon.rows.toLocaleString("id-ID")} baris dengan {recon.unik.toLocaleString("id-ID")} Employee ID unik.
+                Yang dihitung hanya promotor In Store / Out Store yang tidak Non-Active, sehingga{" "}
+                {recon.role > 0 && <>{recon.role.toLocaleString("id-ID")} ID tidak dihitung karena posisinya bukan In/Out Store (SPV, Canvasser, atau posisi kosong); </>}
+                {recon.nonAct > 0 && <>{recon.nonAct.toLocaleString("id-ID")} ID tidak dihitung karena statusnya Non-Active/Terminate/Resign; </>}
+                {recon.role === 0 && recon.nonAct === 0 && <>semua ID memenuhi syarat; </>}
+                {recon.kosong && <>baris tanpa Employee ID diabaikan; </>}
+                {recon.unik.toLocaleString("id-ID")} − {(recon.role + recon.nonAct).toLocaleString("id-ID")} = <b>{recon.counted.toLocaleString("id-ID")}</b>.
+                {(selectedRegion !== "Semua" || selectedCluster !== "Semua" || selectedStatus !== "Semua") && <> Angka di kartu di bawah mengikuti filter Region/Cluster/Status yang sedang dipilih, jadi bisa lebih kecil.</>}
               </div>
             )}
             <DashboardErrorBoundary>
@@ -4178,7 +4183,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v161</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v162</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>
