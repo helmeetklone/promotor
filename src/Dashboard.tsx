@@ -1,4 +1,5 @@
-// Dashboard.tsx — v163
+// Dashboard.tsx — v164
+//   v164: kotak penjelasan jumlah promotor juga menampilkan jumlah BARIS per jenis & per tipe (sebanding dengan pivot Excel) vs jumlah orang unik.
 //   v163: tidak ada perubahan di dashboard — mergertool v17 sekarang menerima banyak file per slot (part hasil "Pecah" digabung).
 //   v162: teks alasan jumlah promotor dibuat kalimat penjelasan utuh (hitungan ID unik − tidak dihitung = dihitung).
 //   v161: kotak penjelasan "Kenapa jumlah promotor yang terbaca N?" + baris "Isi file → dihitung → tidak dihitung (alasan)" di bawah filter, supaya selisih Total Promotor vs jumlah ID di CSV langsung kelihatan.
@@ -3954,6 +3955,15 @@ export default function Dashboard() {
       if (t !== "Lainnya") e.type = t;
       if (isTerminatedStatus(getStatus(r))) e.term = true;
     }
+    // baris per tipe — sama dengan cara baca pivot Excel (Count of Region per In/Out Store)
+    const barisTipe = { "In Store Promotor": 0, "Out Store Promotor": 0, Lainnya: 0 };
+    const barisJenis = {};
+    for (let i = 0; i < rawRows.length; i++) {
+      const r = rawRows[i];
+      barisTipe[classifyPromotorType(getPosition(r))]++;
+      const rt = String(r["Record_Type"] || "-");
+      barisJenis[rt] = (barisJenis[rt] || 0) + 1;
+    }
     let counted = 0, role = 0, nonAct = 0;
     per.forEach((e, id) => {
       if (id === "") return;
@@ -3961,7 +3971,7 @@ export default function Dashboard() {
       else if (e.term) nonAct++;
       else counted++;
     });
-    return { rows: rawRows.length, unik: per.size - (per.has("") ? 1 : 0), kosong: per.has(""), counted, role, nonAct };
+    return { rows: rawRows.length, unik: per.size - (per.has("") ? 1 : 0), kosong: per.has(""), counted, role, nonAct, barisTipe, barisJenis };
   }, [rawRows]);
 
   const [moveThresholdM, setMoveThresholdM] = useState(100);
@@ -4171,6 +4181,13 @@ export default function Dashboard() {
                 {recon.role === 0 && recon.nonAct === 0 && <>semua ID memenuhi syarat; </>}
                 {recon.kosong && <>baris tanpa Employee ID diabaikan; </>}
                 {recon.unik.toLocaleString("id-ID")} − {(recon.role + recon.nonAct).toLocaleString("id-ID")} = <b>{recon.counted.toLocaleString("id-ID")}</b>.
+                <div className="mt-1">
+                  <b className="text-gray-800">Jumlah BARIS ≠ jumlah promotor:</b> satu promotor punya banyak baris (satu per aktivitas/hari).{" "}
+                  Baris per jenis: {Object.entries(recon.barisJenis).map(([k, v]) => `${k} ${v.toLocaleString("id-ID")}`).join(", ")}.{" "}
+                  Baris per tipe: In Store {recon.barisTipe["In Store Promotor"].toLocaleString("id-ID")}, Out Store {recon.barisTipe["Out Store Promotor"].toLocaleString("id-ID")}
+                  {recon.barisTipe["Lainnya"] > 0 ? `, lainnya ${recon.barisTipe["Lainnya"].toLocaleString("id-ID")}` : ""}.{" "}
+                  Ini yang sebanding dengan pivot Excel Anda (Count of Region); sedangkan "Total Promotor" menghitung orang unik.
+                </div>
                 {(selectedRegion !== "Semua" || selectedCluster !== "Semua" || selectedStatus !== "Semua") && <> Angka di kartu di bawah mengikuti filter Region/Cluster/Status yang sedang dipilih, jadi bisa lebih kecil.</>}
               </div>
             )}
@@ -4184,7 +4201,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v163</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v164</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>
