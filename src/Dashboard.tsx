@@ -1,4 +1,5 @@
-// Dashboard.tsx — v162
+// Dashboard.tsx — v163
+//   v163: tidak ada perubahan di dashboard — mergertool v17 sekarang menerima banyak file per slot (part hasil "Pecah" digabung).
 //   v162: teks alasan jumlah promotor dibuat kalimat penjelasan utuh (hitungan ID unik − tidak dihitung = dihitung).
 //   v161: kotak penjelasan "Kenapa jumlah promotor yang terbaca N?" + baris "Isi file → dihitung → tidak dihitung (alasan)" di bawah filter, supaya selisih Total Promotor vs jumlah ID di CSV langsung kelihatan.
 //   v160: (1) daftar Cluster tidak lagi hanya yang HURUF BESAR semua — nama cluster asli campuran ("JB-Jakarta", "NS-Medan Dairi") dulu ikut tersaring sehingga cuma BN-NTB/BN-NTT/NS-NAD yang muncul;
@@ -4183,7 +4184,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v162</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v163</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>
