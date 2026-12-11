@@ -1,4 +1,5 @@
-// Dashboard.tsx — v160
+// Dashboard.tsx — v161
+//   v161: baris "Isi file → dihitung → tidak dihitung (alasan)" di bawah filter, supaya selisih Total Promotor vs jumlah ID di CSV langsung kelihatan.
 //   v160: (1) daftar Cluster tidak lagi hanya yang HURUF BESAR semua — nama cluster asli campuran ("JB-Jakarta", "NS-Medan Dairi") dulu ikut tersaring sehingga cuma BN-NTB/BN-NTT/NS-NAD yang muncul;
 //         (2) tanggal Timestamp/Absensi dibaca lebih toleran (kolom cadangan Date In/Creation Date, serial Excel sebagai teks, dd/mm/yyyy) — kalau tanggal tidak terbaca, kunjungan dulu menyatu per promotor (19rb jadi ±1rb) dan masa kerja kosong;
 //         (3) Overview kosong sekarang menjelaskan sebabnya (berapa promotor punya GAR/NCA dan masa kerja); masa kerja tetap dihitung (pakai hari ini) bila tanggal rekam tidak terbaca.
@@ -3937,6 +3938,30 @@ export default function Dashboard() {
     return out;
   }, [loadedFiles]);
 
+  // Rekonsiliasi: ID unik di file vs yang dihitung sebagai "Total Promotor" (hanya In/Out Store & bukan Non-Active/Terminate).
+  const recon = useMemo(() => {
+    if (!rawRows) return null;
+    const per = new Map();
+    for (let i = 0; i < rawRows.length; i++) {
+      const r = rawRows[i];
+      const id = String(r["Employee ID"] ?? "").trim();
+      if (!id || id === "-") { per.set("", per.get("") || { empty: true }); continue; }
+      let e = per.get(id);
+      if (!e) { e = { type: "Lainnya", term: false, seen: false }; per.set(id, e); }
+      const t = classifyPromotorType(getPosition(r));
+      if (t !== "Lainnya") e.type = t;
+      if (isTerminatedStatus(getStatus(r))) e.term = true;
+    }
+    let counted = 0, role = 0, nonAct = 0;
+    per.forEach((e, id) => {
+      if (id === "") return;
+      if (e.type === "Lainnya") role++;
+      else if (e.term) nonAct++;
+      else counted++;
+    });
+    return { rows: rawRows.length, unik: per.size - (per.has("") ? 1 : 0), kosong: per.has(""), counted, role, nonAct };
+  }, [rawRows]);
+
   const [moveThresholdM, setMoveThresholdM] = useState(100);
   const [shortHr, setShortHr] = useState(4);
   const [longHr, setLongHr] = useState(14);
@@ -4134,6 +4159,15 @@ export default function Dashboard() {
                 )}
               </div>
             )}
+            {recon && (
+              <div className="text-[0.6875rem] text-gray-500 -mt-2 mb-3 px-1">
+                Isi file: {recon.rows.toLocaleString("id-ID")} baris, {recon.unik.toLocaleString("id-ID")} Employee ID unik →{" "}
+                <b className="text-gray-700">{recon.counted.toLocaleString("id-ID")} dihitung sebagai promotor</b>.
+                Tidak dihitung: {recon.role.toLocaleString("id-ID")} ID bukan In/Out Store (SPV, Canvasser, posisi kosong, dll)
+                {" "}dan {recon.nonAct.toLocaleString("id-ID")} ID berstatus Non-Active/Terminate
+                {recon.kosong ? ", plus baris tanpa Employee ID" : ""}.
+              </div>
+            )}
             <DashboardErrorBoundary>
               <DashboardPage
                 timestampData={timestampData}
@@ -4144,7 +4178,7 @@ export default function Dashboard() {
             </DashboardErrorBoundary>
           </>
         )}
-        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v160</div>
+        <div className="text-center text-[0.625rem] text-gray-300 mt-8">Dashboard v161</div>
       </div>
       <GlossaryModal open={showGlossary} onClose={() => setShowGlossary(false)} />
     </div>
